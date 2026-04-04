@@ -42,6 +42,16 @@ python zombie_reaper.py --once --verbose
 4. Checks if the zombie was successfully reaped
 5. If the parent is already dead, the zombie should get reparented to init (PID 1) which handles cleanup automatically
 
+### Orphaned zombie handling
+
+When a parent process dies without reaping its children, those zombies become
+orphaned. The reaper uses a multi-strategy approach to handle them:
+
+1. **Dead parent** — signals init (PID 1) to trigger reparenting and cleanup
+2. **Parent is itself a zombie** — walks up the tree and signals the grandparent
+3. **Unresponsive parent** — falls back to the orphaned path if standard SIGCHLD
+   to the parent doesn't work
+
 The daemon mode writes a PID file to `/tmp/zombie-reaper.pid` so you can
 stop it cleanly later. It handles stale PID files gracefully.
 
