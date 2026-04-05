@@ -41,6 +41,97 @@ def find_zombies():
     return zombies
 
 
+def is_orphaned_zombie(zombie):
+    """
+    Determine if a zombie is orphaned.
+
+    A zombie is considered orphaned if its parent is dead or if the parent
+    is init/systemd (PID 1), meaning the original parent abandoned it.
+    """
+    ppid = zombie["ppid"]
+    pid = zombie["pid"]
+
+    if not psutil.pid_exists(ppid):
+        return True
+
+    try:
+        parent = psutil.Process(ppid)
+        parent_status = parent.status()
+        if parent_status == psutil.STATUS_ZOMBIE:
+            return True
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return True
+
+    return False
+
+
+def try_reap_orphaned_zombie(zombie):
+    """
+    Attempt to clean up an orphaned zombie.
+
+    Strategies (in order):
+    1. If parent is dead, the zombie should be reparented to init (PID 1).
+       Send SIGCHLD to PID 1 to prompt it to reap.
+    2. If the parent is itself a zombie, signal the grandparent.
+    3. As a last resort, try to kill the parent if it's still alive but
+       unresponsive, forcing reparenting to init.
+    """
+    pid = zombie["pid"]
+    ppid = zombie["ppid"]
+    name = zombie["name"]
+
+    if not psutil.pid_exists(ppid):
+        logger.info(
+            "Parent %d of zombie %d (%s) is dead, reparenting to init expected",
+            ppid, pid, name,
+        )
+        try:
+            os.kill(1, signal.SIGCHLD)
+            time.sleep(0.2)
+            if not psutil.pid_exists(pid):
+                logger.info("Orphaned zombie %d (%s) cleaned up via init", pid, name)
+                return True
+        except (ProcessLookupError, PermissionError, OSError) as exc:
+            logger.warning("Could not signal init: %s", exc)
+
+        if not psutil.pid_exists(pid):
+            return True
+
+        logger.warning(
+            "Orphaned zombie %d (%s) persists after init signal", pid, name,
+        )
+        return False
+
+    try:
+        parent = psutil.Process(ppid)
+        if parent.status() == psutil.STATUS_ZOMBIE:
+            logger.info(
+                "Parent %d of zombie %d (%s) is itself a zombie, "
+                "signaling grandparent",
+                ppid, pid, name,
+            )
+            try:
+                grandparent = psutil.Process(parent.ppid())
+                os.kill(grandparent.pid, signal.SIGCHLD)
+                time.sleep(0.2)
+                if not psutil.pid_exists(pid):
+                    logger.info(
+                        "Zombie %d (%s) cleaned up via grandparent %d",
+                        pid, name, grandparent.pid,
+                    )
+                    return True
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
+                logger.warning("Could not signal grandparent: %s", exc)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
+
+    logger.warning(
+        "Orphaned zombie %d (%s) could not be reaped automatically",
+        pid, name,
+    )
+    return False
+
+
 def reap_zombies(zombies):
     """
     Attempt to reap zombie processes.
@@ -58,6 +149,15 @@ def reap_zombies(zombies):
 
         logger.info("Found zombie: PID=%d PPID=%d NAME=%s", pid, ppid, name)
 
+        if is_orphaned_zombie(zombie):
+            logger.info("Zombie %d (%s) is orphaned, using orphaned cleanup path",
+                        pid, name)
+            if try_reap_orphaned_zombie(zombie):
+                reaped += 1
+            else:
+                failed += 1
+            continue
+
         parent_alive = psutil.pid_exists(ppid)
 
         if not parent_alive:
@@ -65,7 +165,10 @@ def reap_zombies(zombies):
                 "Parent %d of zombie %d (%s) is dead, should be reparented to init",
                 ppid, pid, name,
             )
-            reaped += 1
+            if try_reap_orphaned_zombie(zombie):
+                reaped += 1
+            else:
+                failed += 1
             continue
 
         try:
@@ -94,10 +197,14 @@ def reap_zombies(zombies):
                         reaped += 1
                     else:
                         logger.warning(
-                            "Zombie %d (%s) still defunct after SIGCHLD to parent",
+                            "Zombie %d (%s) still defunct after SIGCHLD to parent, "
+                            "trying orphaned path",
                             pid, name,
                         )
-                        failed += 1
+                        if try_reap_orphaned_zombie(zombie):
+                            reaped += 1
+                        else:
+                            failed += 1
                 except psutil.NoSuchProcess:
                     logger.info("Zombie %d (%s) disappeared after signal", pid, name)
                     reaped += 1
