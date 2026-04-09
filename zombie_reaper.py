@@ -240,10 +240,15 @@ def run_once(verbose=False):
     return reaped, failed
 
 
-def run_daemon(interval=5, verbose=False):
+def run_daemon(interval=5, verbose=False, log_file=None):
     """Run as a persistent daemon, checking periodically."""
     if verbose:
         logger.setLevel(logging.DEBUG)
+
+    if log_file:
+        file_handler = logging.FileHandler(log_file)
+        file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        logger.addHandler(file_handler)
 
     if PID_FILE.exists():
         try:
@@ -354,6 +359,12 @@ def main():
         action="store_true",
         help="Enable verbose/debug logging",
     )
+    parser.add_argument(
+        "--log-file", "-l",
+        type=str,
+        default=None,
+        help="Path to log file (daemon mode only)",
+    )
 
     args = parser.parse_args()
 
@@ -368,7 +379,7 @@ def main():
         return
 
     if args.daemon:
-        run_daemon(interval=args.interval, verbose=args.verbose)
+        run_daemon(interval=args.interval, verbose=args.verbose, log_file=args.log_file)
         return
 
     parser.print_help()

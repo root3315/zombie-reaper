@@ -27,6 +27,9 @@ python zombie_reaper.py --once
 # Run as a daemon, checking every 10 seconds
 python zombie_reaper.py --daemon
 
+# Run as a daemon with logs written to a file
+python zombie_reaper.py --daemon --log-file /var/log/zombie-reaper.log
+
 # Stop the daemon
 python zombie_reaper.py --stop
 
@@ -64,6 +67,7 @@ stop it cleanly later. It handles stale PID files gracefully.
 | `--stop`, `-s` | Stop a running daemon |
 | `--interval`, `-i` | Seconds between daemon checks (default: 10) |
 | `--verbose`, `-v` | Enable debug-level logging |
+| `--log-file`, `-l` | Path to log file (daemon mode only) |
 
 ## Notes
 
